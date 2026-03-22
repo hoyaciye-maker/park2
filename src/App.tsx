@@ -7,7 +7,8 @@ import PictureBook from './components/PictureBook';
 import ImageView from './components/ImageView';
 import InteractiveStory from './components/InteractiveStory';
 import LoadingAnimation from './components/LoadingAnimation';
-import {
+import { generateStory, generateImage, generateInteractiveSegment } from './lib/gemini';
+import type {
   AppView,
   GenerationMode,
   GenerationState,
@@ -28,7 +29,6 @@ export default function App() {
     error: null,
   });
 
-  // Story state
   const [story, setStory] = useState<Story | null>(null);
   const [generatedImage, setGeneratedImage] = useState<GeneratedImage | null>(null);
   const [interactiveSegment, setInteractiveSegment] = useState<InteractiveSegment | null>(null);
@@ -40,9 +40,7 @@ export default function App() {
   const [currentPrompt, setCurrentPrompt] = useState('');
 
   useEffect(() => {
-    if (!apiKey) {
-      setShowApiKeyModal(true);
-    }
+    if (!apiKey) setShowApiKeyModal(true);
   }, []);
 
   const handleSaveApiKey = (key: string) => {
@@ -50,11 +48,7 @@ export default function App() {
     localStorage.setItem(API_KEY_STORAGE, key);
   };
 
-  const setLoading = (
-    isLoading: boolean,
-    message = '마법을 부리는 중...',
-    progress?: number
-  ) => {
+  const setLoading = (isLoading: boolean, message = '마법을 부리는 중...', progress?: number) => {
     setGeneration({ isLoading, loadingMessage: message, error: null, progress });
   };
 
@@ -62,84 +56,39 @@ export default function App() {
     setGeneration({ isLoading: false, loadingMessage: '', error });
   };
 
-  // ─── Generate Picture Book ──────────────────────────────────────────────────
-  const generatePictureBook = useCallback(
+  // ─── 동화책 생성 ──────────────────────────────────────────────────────────
+  const handleGeneratePictureBook = useCallback(
     async (prompt: string) => {
-      setLoading(true, '동화책 줄거리를 만들고 있어요... 📖', 10);
-
+      setLoading(true, '동화책 줄거리를 만들고 있어요... 📖');
       try {
-        // Step 1: Generate story text
-        const storyRes = await fetch('/.netlify/functions/generate-story', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ apiKey, prompt }),
-        });
+        // 1. 스토리 텍스트 생성
+        const storyData = await generateStory(apiKey, prompt);
 
-        if (!storyRes.ok) {
-          const err = await storyRes.json().catch(() => ({}));
-          throw new Error(err.error || '이야기 생성에 실패했습니다.');
-        }
-
-        const storyData = await storyRes.json();
-
-        // Show story structure with loading images
-        const initialStory: Story = {
+        // 2. 이미지 로딩 상태로 먼저 보여주기
+        setStory({
           ...storyData,
-          scenes: storyData.scenes.map((s: any) => ({ ...s, imageLoading: true })),
-        };
-        setStory(initialStory);
+          scenes: storyData.scenes.map((s) => ({ ...s, imageLoading: true })),
+        });
         setCurrentView('picturebook');
         setLoading(false);
 
-        // Step 2: Generate images for each scene progressively
+        // 3. 장면별 이미지 순차 생성
         for (let i = 0; i < storyData.scenes.length; i++) {
           const scene = storyData.scenes[i];
           try {
-            const imgRes = await fetch('/.netlify/functions/generate-image', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                apiKey,
-                prompt: scene.imagePrompt,
-                style: 'picturebook',
-              }),
+            const imageData = await generateImage(apiKey, scene.imagePrompt, 'picturebook');
+            setStory((prev) => {
+              if (!prev) return prev;
+              const scenes = [...prev.scenes];
+              scenes[i] = { ...scenes[i], imageData, imageLoading: false, imageError: false };
+              return { ...prev, scenes };
             });
-
-            if (imgRes.ok) {
-              const imgData = await imgRes.json();
-              setStory((prev) => {
-                if (!prev) return prev;
-                const updatedScenes = [...prev.scenes];
-                updatedScenes[i] = {
-                  ...updatedScenes[i],
-                  imageData: imgData.imageData,
-                  imageLoading: false,
-                  imageError: false,
-                };
-                return { ...prev, scenes: updatedScenes };
-              });
-            } else {
-              setStory((prev) => {
-                if (!prev) return prev;
-                const updatedScenes = [...prev.scenes];
-                updatedScenes[i] = {
-                  ...updatedScenes[i],
-                  imageLoading: false,
-                  imageError: true,
-                };
-                return { ...prev, scenes: updatedScenes };
-              });
-            }
           } catch {
             setStory((prev) => {
               if (!prev) return prev;
-              const updatedScenes = [...prev.scenes];
-              updatedScenes[i] = {
-                ...updatedScenes[i],
-                imageLoading: false,
-                imageError: true,
-              };
-              return { ...prev, scenes: updatedScenes };
+              const scenes = [...prev.scenes];
+              scenes[i] = { ...scenes[i], imageLoading: false, imageError: true };
+              return { ...prev, scenes };
             });
           }
         }
@@ -150,147 +99,88 @@ export default function App() {
     [apiKey]
   );
 
-  // ─── Generate Single Image ─────────────────────────────────────────────────
-  const generateImage = useCallback(
+  // ─── 단일 이미지 생성 ─────────────────────────────────────────────────────
+  const handleGenerateImage = useCallback(
     async (prompt: string) => {
-      setLoading(true, '상상 속 그림을 그리고 있어요... 🎨', undefined);
-
+      setLoading(true, '상상 속 그림을 그리고 있어요... 🎨');
       try {
-        const res = await fetch('/.netlify/functions/generate-image', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ apiKey, prompt, style: 'image' }),
-        });
-
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || '이미지 생성에 실패했습니다.');
-        }
-
-        const data = await res.json();
+        const imageData = await generateImage(apiKey, prompt, 'image');
         setGeneratedImage({
-          imageData: data.imageData,
+          imageData,
           prompt,
           title: prompt.slice(0, 20) + (prompt.length > 20 ? '...' : ''),
         });
         setCurrentView('image');
         setLoading(false);
       } catch (err: any) {
-        setError(err.message || '알 수 없는 오류가 발생했습니다.');
+        setError(err.message || '이미지 생성에 실패했습니다.');
       }
     },
     [apiKey]
   );
 
-  // ─── Generate Interactive Story ────────────────────────────────────────────
-  const generateInteractive = useCallback(
+  // ─── 인터랙티브 스토리 시작 ───────────────────────────────────────────────
+  const handleGenerateInteractive = useCallback(
     async (prompt: string) => {
-      setLoading(true, '인터랙티브 스토리를 시작하고 있어요... 🎮', undefined);
-
+      setLoading(true, '인터랙티브 스토리를 시작하고 있어요... 🎮');
       try {
-        const res = await fetch('/.netlify/functions/generate-interactive', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ apiKey, premise: prompt, history: [], turnNumber: 1 }),
-        });
+        const segment = await generateInteractiveSegment(apiKey, prompt, [], null, 1);
 
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || '이야기 생성에 실패했습니다.');
-        }
-
-        const segmentData = await res.json();
-
-        // Generate image for first segment
+        // 첫 장면 이미지 생성 시도
         let imageData: string | undefined;
-        if (segmentData.imagePrompt) {
+        if (segment.imagePrompt) {
           try {
-            const imgRes = await fetch('/.netlify/functions/generate-image', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ apiKey, prompt: segmentData.imagePrompt, style: 'image' }),
-            });
-            if (imgRes.ok) {
-              const imgData = await imgRes.json();
-              imageData = imgData.imageData;
-            }
-          } catch {
-            // Image generation is optional
-          }
+            imageData = await generateImage(apiKey, segment.imagePrompt, 'image');
+          } catch { /* 이미지는 선택사항 */ }
         }
 
-        const segment: InteractiveSegment = { ...segmentData, imageData };
-        setInteractiveSegment(segment);
+        const fullSegment: InteractiveSegment = { ...segment, imageData };
+        setInteractiveSegment(fullSegment);
         setInteractiveHistory([{ narrative: segment.narrative, imageData }]);
         setInteractiveTurn(2);
         setCurrentPrompt(prompt);
         setCurrentView('interactive');
         setLoading(false);
       } catch (err: any) {
-        setError(err.message || '알 수 없는 오류가 발생했습니다.');
+        setError(err.message || '이야기 생성에 실패했습니다.');
       }
     },
     [apiKey]
   );
 
-  // ─── Handle Interactive Choice ─────────────────────────────────────────────
+  // ─── 인터랙티브 선택 처리 ─────────────────────────────────────────────────
   const handleInteractiveChoice = useCallback(
     async (choiceId: string, choiceText: string): Promise<InteractiveSegment | null> => {
       setInteractiveLoading(true);
 
-      // Update history with choice
       const updatedHistory = [
         ...interactiveHistory.slice(0, -1),
         { ...interactiveHistory[interactiveHistory.length - 1], choiceMade: choiceText },
       ];
 
       try {
-        const res = await fetch('/.netlify/functions/generate-interactive', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            apiKey,
-            premise: currentPrompt,
-            history: updatedHistory,
-            choiceText,
-            turnNumber: interactiveTurn,
-          }),
-        });
+        const segment = await generateInteractiveSegment(
+          apiKey,
+          currentPrompt,
+          updatedHistory,
+          choiceText,
+          interactiveTurn
+        );
 
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          console.error('Interactive choice error:', err);
-          return null;
-        }
-
-        const segmentData = await res.json();
-
-        // Try to generate image for this segment
         let imageData: string | undefined;
-        if (segmentData.imagePrompt && !segmentData.isEnding) {
+        if (segment.imagePrompt && !segment.isEnding) {
           try {
-            const imgRes = await fetch('/.netlify/functions/generate-image', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ apiKey, prompt: segmentData.imagePrompt, style: 'image' }),
-            });
-            if (imgRes.ok) {
-              const imgData = await imgRes.json();
-              imageData = imgData.imageData;
-            }
-          } catch {
-            // Image is optional
-          }
+            imageData = await generateImage(apiKey, segment.imagePrompt, 'image');
+          } catch { /* 이미지는 선택사항 */ }
         }
 
-        const segment: InteractiveSegment = { ...segmentData, imageData };
-        setInteractiveSegment(segment);
+        const fullSegment: InteractiveSegment = { ...segment, imageData };
+        setInteractiveSegment(fullSegment);
         setInteractiveHistory([...updatedHistory, { narrative: segment.narrative, imageData }]);
         setInteractiveTurn((t) => t + 1);
-
-        return segment;
+        return fullSegment;
       } catch (err) {
-        console.error('handleInteractiveChoice error:', err);
+        console.error('선택 처리 오류:', err);
         return null;
       } finally {
         setInteractiveLoading(false);
@@ -299,14 +189,13 @@ export default function App() {
     [apiKey, interactiveHistory, interactiveTurn, currentPrompt]
   );
 
-  // ─── Main Generate Handler ─────────────────────────────────────────────────
+  // ─── 모드별 생성 라우팅 ───────────────────────────────────────────────────
   const handleGenerate = (prompt: string, mode: GenerationMode) => {
     setCurrentPrompt(prompt);
     setGeneration({ isLoading: false, loadingMessage: '', error: null });
-
-    if (mode === 'picturebook') generatePictureBook(prompt);
-    else if (mode === 'image') generateImage(prompt);
-    else if (mode === 'interactive') generateInteractive(prompt);
+    if (mode === 'picturebook') handleGeneratePictureBook(prompt);
+    else if (mode === 'image') handleGenerateImage(prompt);
+    else handleGenerateInteractive(prompt);
   };
 
   const handleRestart = () => {
@@ -327,35 +216,25 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen" style={{ background: 'linear-gradient(135deg, #6366f1 0%, #8b5cf6 40%, #ec4899 100%)' }}>
-      {/* Floating decorative elements */}
+    <div
+      className="min-h-screen"
+      style={{ background: 'linear-gradient(135deg, #6366f1 0%, #8b5cf6 40%, #ec4899 100%)' }}
+    >
+      {/* 배경 장식 */}
       <div className="fixed inset-0 pointer-events-none overflow-hidden">
         {['⭐', '✨', '🌟', '💫', '🌈'].map((emoji, i) => (
           <motion.div
             key={i}
             className="absolute text-2xl opacity-20"
-            style={{
-              left: `${10 + i * 20}%`,
-              top: `${5 + (i % 3) * 30}%`,
-            }}
-            animate={{
-              y: [0, -20, 0],
-              rotate: [0, 10, -10, 0],
-              opacity: [0.1, 0.3, 0.1],
-            }}
-            transition={{
-              duration: 4 + i,
-              repeat: Infinity,
-              delay: i * 0.8,
-              ease: 'easeInOut',
-            }}
+            style={{ left: `${10 + i * 20}%`, top: `${5 + (i % 3) * 30}%` }}
+            animate={{ y: [0, -20, 0], rotate: [0, 10, -10, 0], opacity: [0.1, 0.3, 0.1] }}
+            transition={{ duration: 4 + i, repeat: Infinity, delay: i * 0.8, ease: 'easeInOut' }}
           >
             {emoji}
           </motion.div>
         ))}
       </div>
 
-      {/* Header */}
       <Header
         hasApiKey={!!apiKey}
         onApiKeyClick={() => setShowApiKeyModal(true)}
@@ -363,7 +242,6 @@ export default function App() {
         showHome={currentView !== 'input'}
       />
 
-      {/* Main Content */}
       <main className="relative z-10 pb-12">
         <AnimatePresence mode="wait">
           {generation.isLoading ? (
@@ -380,7 +258,7 @@ export default function App() {
                 progress={generation.progress}
                 subMessage={
                   generation.progress !== undefined
-                    ? `페이지 그림을 그리는 중이에요... 잠시만 기다려 주세요!`
+                    ? '페이지 그림을 그리는 중이에요... 잠시만 기다려 주세요!'
                     : undefined
                 }
               />
@@ -477,14 +355,11 @@ export default function App() {
         </AnimatePresence>
       </main>
 
-      {/* API Key Modal */}
       <ApiKeyModal
         isOpen={showApiKeyModal}
         currentKey={apiKey}
         onSave={handleSaveApiKey}
-        onClose={() => {
-          if (apiKey) setShowApiKeyModal(false);
-        }}
+        onClose={() => { if (apiKey) setShowApiKeyModal(false); }}
       />
     </div>
   );

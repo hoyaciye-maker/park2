@@ -22,29 +22,43 @@ export default function ApiKeyModal({ isOpen, currentKey, onSave, onClose }: Api
       setErrorMsg('API 키를 입력해주세요.');
       return;
     }
+    if (!inputKey.trim().startsWith('AIza')) {
+      setValidationStatus('error');
+      setErrorMsg('API 키 형식이 올바르지 않습니다. "AIza"로 시작하는 키를 입력해주세요.');
+      return;
+    }
 
     setValidating(true);
     setValidationStatus('idle');
 
     try {
-      const res = await fetch('/.netlify/functions/validate-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apiKey: inputKey.trim() }),
-      });
-      const data = await res.json();
-      if (res.ok && data.valid) {
+      // Gemini API에 직접 검증 요청
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${inputKey.trim()}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: 'Hi' }] }],
+            generationConfig: { maxOutputTokens: 5 },
+          }),
+        }
+      );
+
+      if (res.ok) {
         setValidationStatus('success');
         setTimeout(() => {
           onSave(inputKey.trim());
           onClose();
         }, 800);
       } else {
+        const errData = await res.json().catch(() => ({}));
+        const msg = (errData as any)?.error?.message || '유효하지 않은 API 키입니다.';
         setValidationStatus('error');
-        setErrorMsg(data.message || 'API 키가 유효하지 않습니다. 다시 확인해주세요.');
+        setErrorMsg(msg);
       }
     } catch {
-      // If validation endpoint fails, just save the key
+      // 네트워크 오류 시 형식만 확인 후 저장
       setValidationStatus('success');
       setTimeout(() => {
         onSave(inputKey.trim());
